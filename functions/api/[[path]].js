@@ -52,6 +52,8 @@ function isAdmin(env, req) {
   const h = req.headers.get('Authorization') || ''
   return h.startsWith('Bearer ') && eq(h.slice(7), t)
 }
+const ROLES = ['member', 'super', 'admin']
+const roleOf = (env, u, rec) => (adminNames(env).has(u) ? 'admin' : ROLES.includes(rec?.role) ? rec.role : 'member')
 const adminNames = (env) => new Set(String(env.ADMIN_USERS || '').split(',').map(norm).filter(Boolean))
 async function listUsers(env) {
   const out = []
@@ -60,7 +62,7 @@ async function listUsers(env) {
     const r = await env.DB.list({ prefix: 'u:', cursor })
     for (const k of r.keys) {
       const rec = await env.DB.get(k.name, 'json')
-      if (rec) out.push({ username: k.name.slice(2), initial: rec.initial, created: rec.created, changed: rec.changed })
+      if (rec) out.push({ username: k.name.slice(2), initial: rec.initial, created: rec.created, changed: rec.changed, role: roleOf(env, k.name.slice(2), rec), fixed: adminNames(env).has(k.name.slice(2)) })
     }
     cursor = r.list_complete ? undefined : r.cursor
   } while (cursor)
@@ -79,7 +81,7 @@ export async function onRequest({ request, env }) {
     /* ------------------------------ yönetici uçları ------------------------------ */
     if (path.startsWith('admin/')) {
       let by = isAdmin(env, request) ? '*' : null
-      if (!by) { const ss = await session(env, request); if (ss && adminNames(env).has(ss.u)) by = ss.u }
+      if (!by) { const ss = await session(env, request); if (ss && roleOf(env, ss.u, ss.rec) === 'admin') by = ss.u }
       if (!by) return json({ error: 'yetkisiz' }, 401)
       if (path === 'admin/users' && m === 'GET') return json({ users: await listUsers(env) })
       if (path === 'admin/users' && m === 'POST') {
@@ -87,17 +89,33 @@ export async function onRequest({ request, env }) {
         if (!validUser(u)) return json({ error: 'Kullanıcı adı 3-24 karakter: harf, rakam, . _ -' }, 400)
         if (pw.length < 8) return json({ error: 'Şifre en az 8 karakter olmalı' }, 400)
         if (await env.DB.get('u:' + u)) return json({ error: 'Bu kullanıcı adı var' }, 409)
-        await env.DB.put('u:' + u, JSON.stringify(await makeRecord(pw, true)))
+        const rec = await makeRecord(pw, true)
+        if (ROLES.includes(b.role)) rec.role = b.role
+        await env.DB.put('u:' + u, JSON.stringify(rec))
         return json({ ok: true })
       }
       if (path === 'admin/reset' && m === 'POST') {
         const b = await readBody(request); const u = norm(b.username)
-        if (!(await env.DB.get('u:' + u))) return json({ error: 'Kullanıcı yok' }, 404)
+        const old = await env.DB.get('u:' + u, 'json')
+        if (!old) return json({ error: 'Kullanıcı yok' }, 404)
         const pw = String(b.password || '') || tempPassword()
         if (pw.length < 8) return json({ error: 'Şifre en az 8 karakter olmalı' }, 400)
-        await env.DB.put('u:' + u, JSON.stringify(await makeRecord(pw, true)))
+        const nrec = await makeRecord(pw, true)
+        if (old.role) nrec.role = old.role
+        await env.DB.put('u:' + u, JSON.stringify(nrec))
         await env.DB.delete('f:' + u)
         return json({ ok: true, password: pw })
+      }
+      if (path === 'admin/role' && m === 'POST') {
+        const b = await readBody(request); const ru = norm(b.username)
+        if (!ROLES.includes(b.role)) return json({ error: 'Geçersiz yetki' }, 400)
+        if (ru === by) return json({ error: 'Kendi yetkini değiştiremezsin' }, 400)
+        if (adminNames(env).has(ru)) return json({ error: 'Bu hesabın admin yetkisi sabit (wrangler.jsonc)' }, 400)
+        const rec = await env.DB.get('u:' + ru, 'json')
+        if (!rec) return json({ error: 'Kullanıcı yok' }, 404)
+        rec.role = b.role
+        await env.DB.put('u:' + ru, JSON.stringify(rec))
+        return json({ ok: true })
       }
       if (path === 'admin/delete' && m === 'POST') {
         const b = await readBody(request); const du = norm(b.username)
@@ -147,8 +165,9 @@ export async function onRequest({ request, env }) {
     }
     const s = await session(env, request)
     if (!s) return json({ error: 'giriş gerekli' }, 401)
-    const adm = adminNames(env).has(s.u)
-    if (path === 'me' && m === 'GET') return json({ user: s.u, initial: !!s.rec.initial, admin: adm })
+    const role = roleOf(env, s.u, s.rec)
+    const adm = role === 'admin'
+    if (path === 'me' && m === 'GET') return json({ user: s.u, initial: !!s.rec.initial, admin: adm, role })
     if (path === 'data' && m === 'GET') {
       if (adm) {
         const full = await env.DB.get('data_full', 'json')
@@ -156,7 +175,7 @@ export async function onRequest({ request, env }) {
       }
       const d = (await env.DB.get('data', 'json')) || { mode: 'public', generated: null, leagues: {}, items: [], live: null, backtest: [], goal_markets: [] }
       const today = todayTR()
-      const last = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(Date.now() + 3 * 86400000))
+      const last = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(Date.now() + (role === 'member' ? 0 : 3) * 86400000))
       return json({ ...d, today, items: d.items.filter((i) => i.date >= today && i.date <= last) })
     }
     if (path === 'coupons' && m === 'GET') {
@@ -177,7 +196,7 @@ export async function onRequest({ request, env }) {
       if (!eq(await hashPw(oldPw, s.rec.salt, s.rec.iters), s.rec.hash)) return json({ error: 'Mevcut şifre yanlış' }, 400)
       if (nw.length < 8) return json({ error: 'Yeni şifre en az 8 karakter olmalı' }, 400)
       const rec = await makeRecord(nw, false)
-      rec.created = s.rec.created; rec.changed = new Date().toISOString()
+      rec.created = s.rec.created; rec.changed = new Date().toISOString(); if (s.rec.role) rec.role = s.rec.role
       await env.DB.put('u:' + s.u, JSON.stringify(rec))
       return json({ ok: true })
     }
