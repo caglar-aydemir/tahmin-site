@@ -156,7 +156,8 @@ export async function onRequest({ request, env }) {
       }
       const d = (await env.DB.get('data', 'json')) || { mode: 'public', generated: null, leagues: {}, items: [], live: null, backtest: [], goal_markets: [] }
       const today = todayTR()
-      return json({ ...d, today, items: d.items.filter((i) => i.date === today) })
+      const last = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(Date.now() + 3 * 86400000))
+      return json({ ...d, today, items: d.items.filter((i) => i.date >= today && i.date <= last) })
     }
     if (path === 'coupons' && m === 'GET') {
       const c = (await env.DB.get('c:' + s.u, 'json')) || []
