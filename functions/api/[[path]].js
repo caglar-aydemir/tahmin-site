@@ -140,6 +140,19 @@ export async function onRequest({ request, env }) {
       const today = todayTR()
       return json({ ...d, today, items: d.items.filter((i) => i.date === today) })
     }
+    if (path === 'coupons' && m === 'GET') {
+      const c = (await env.DB.get('c:' + s.u, 'json')) || []
+      return json({ coupons: Array.isArray(c) ? c : [] })
+    }
+    if (path === 'coupons' && m === 'PUT') {
+      const text = await request.text()
+      if (text.length > 400_000) return json({ error: 'çok büyük' }, 413)
+      let b; try { b = JSON.parse(text) } catch { return json({ error: 'geçersiz' }, 400) }
+      const list = Array.isArray(b?.coupons) ? b.coupons.slice(0, 200) : null
+      if (!list) return json({ error: 'geçersiz' }, 400)
+      await env.DB.put('c:' + s.u, JSON.stringify(list))
+      return json({ ok: true, count: list.length })
+    }
     if (path === 'password' && m === 'POST') {
       const b = await readBody(request); const oldPw = String(b.old || ''); const nw = String(b.new || '')
       if (!eq(await hashPw(oldPw, s.rec.salt, s.rec.iters), s.rec.hash)) return json({ error: 'Mevcut şifre yanlış' }, 400)
