@@ -3,5 +3,6 @@
   "main": "worker.js",
   "compatibility_date": "2026-11-01",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "vars": { "ADMIN_USERS": "admin" },
   "kv_namespaces": [{ "binding": "DB", "id": "254f19a8a35144a9a153a5c857d61bca" }]
 }

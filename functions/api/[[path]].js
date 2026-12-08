@@ -52,6 +52,7 @@ function isAdmin(env, req) {
   const h = req.headers.get('Authorization') || ''
   return h.startsWith('Bearer ') && eq(h.slice(7), t)
 }
+const adminNames = (env) => new Set(String(env.ADMIN_USERS || '').split(',').map(norm).filter(Boolean))
 async function listUsers(env) {
   const out = []
   let cursor
@@ -77,7 +78,9 @@ export async function onRequest({ request, env }) {
 
     /* ------------------------------ yönetici uçları ------------------------------ */
     if (path.startsWith('admin/')) {
-      if (!isAdmin(env, request)) return json({ error: 'yetkisiz' }, 401)
+      let by = isAdmin(env, request) ? '*' : null
+      if (!by) { const ss = await session(env, request); if (ss && adminNames(env).has(ss.u)) by = ss.u }
+      if (!by) return json({ error: 'yetkisiz' }, 401)
       if (path === 'admin/users' && m === 'GET') return json({ users: await listUsers(env) })
       if (path === 'admin/users' && m === 'POST') {
         const b = await readBody(request); const u = norm(b.username); const pw = String(b.password || '')
@@ -97,7 +100,17 @@ export async function onRequest({ request, env }) {
         return json({ ok: true, password: pw })
       }
       if (path === 'admin/delete' && m === 'POST') {
-        const b = await readBody(request); await env.DB.delete('u:' + norm(b.username)); return json({ ok: true })
+        const b = await readBody(request); const du = norm(b.username)
+        if (du === by) return json({ error: 'Kendi hesabını silemezsin' }, 400)
+        await env.DB.delete('u:' + du); await env.DB.delete('c:' + du); return json({ ok: true })
+      }
+      if (path === 'admin/data-full' && m === 'PUT') {
+        const text = await request.text()
+        if (text.length > 5_000_000) return json({ error: 'çok büyük' }, 413)
+        const d = JSON.parse(text)
+        if (!d || !Array.isArray(d.items)) return json({ error: 'geçersiz veri' }, 400)
+        await env.DB.put('data_full', text)
+        return json({ ok: true, count: d.items.length })
       }
       if (path === 'admin/data' && m === 'PUT') {
         const text = await request.text()
@@ -134,8 +147,13 @@ export async function onRequest({ request, env }) {
     }
     const s = await session(env, request)
     if (!s) return json({ error: 'giriş gerekli' }, 401)
-    if (path === 'me' && m === 'GET') return json({ user: s.u, initial: !!s.rec.initial })
+    const adm = adminNames(env).has(s.u)
+    if (path === 'me' && m === 'GET') return json({ user: s.u, initial: !!s.rec.initial, admin: adm })
     if (path === 'data' && m === 'GET') {
+      if (adm) {
+        const full = await env.DB.get('data_full', 'json')
+        if (full) return json({ ...full, today: todayTR() })
+      }
       const d = (await env.DB.get('data', 'json')) || { mode: 'public', generated: null, leagues: {}, items: [], live: null, backtest: [], goal_markets: [] }
       const today = todayTR()
       return json({ ...d, today, items: d.items.filter((i) => i.date === today) })
